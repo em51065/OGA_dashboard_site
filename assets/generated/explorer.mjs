@@ -179,6 +179,15 @@ function contentModeChartDensityCss() {
   // Stack summary/trend only through ~1024; restore side-by-side from ~1100–1220.
   const stackMaxPx = 1024;
   return `
+      /* Content embed: drop the standalone 1180px reading-measure so the chart shell
+         matches the stretched .oga-nav-group row (max-width:none in embed desktop). */
+      .ga-widget {
+        width: 100% !important;
+        max-width: none !important;
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        box-sizing: border-box !important;
+      }
       /* Content embed: denser mid-width KPIs; keep pair side-by-side until phone. */
       @media (max-width: ${stackMaxPx}px) and (min-width: 641px) {
         .ga-grid {
@@ -418,8 +427,13 @@ function friendlySpacesEmbedMapMaxHeight(doc, chartMaxHeight) {
 
   // Collapsed campus panel sits in document flow above the map; expanded overlays.
   // Always reserve the collapsed strip so open→close cannot overflow the fixed host.
+  // Decision layout hides the panel entirely (side panels replace it) — do not reserve height.
+  const decisionLayout = Boolean(
+    doc.body?.classList?.contains("ga-friendly-decision-layout")
+    || doc.querySelector?.("[data-sus-body].ga-friendly-decision-layout")
+  );
   const campusPanel = doc.getElementById("friendlyCampusPanel");
-  if (campusPanel && !campusPanel.hidden) {
+  if (campusPanel && !campusPanel.hidden && !decisionLayout) {
     if (campusPanel.classList.contains("is-collapsed")) {
       overhead += Math.ceil(campusPanel.getBoundingClientRect().height);
     } else {
@@ -1193,6 +1207,18 @@ function prepareChildFrame() {
         height: auto !important;
         aspect-ratio: 7128 / 8192 !important;
         flex: 0 0 auto !important;
+      }
+      /* Decision triptych: map keeps embed max-h width; grid side tracks use leftover space. */
+      body.ga-friendly-spaces-chart.ga-friendly-decision-layout .ga-friendly-map {
+        width: calc(var(--oga-embed-map-max-h, 720px) * 7128 / 8192) !important;
+        max-width: none !important;
+        max-height: var(--oga-embed-map-max-h, 720px) !important;
+      }
+      @media (max-width: 1180px) {
+        body.ga-friendly-spaces-chart.ga-friendly-decision-layout .ga-friendly-map {
+          width: min(100%, calc(var(--oga-embed-map-max-h, 720px) * 7128 / 8192)) !important;
+          max-width: 100% !important;
+        }
       }
       .ga-chart-card { padding: 8px 12px 4px !important; padding-top: 22px !important; }
       .ga-chart-card::before { top: 10px !important; }

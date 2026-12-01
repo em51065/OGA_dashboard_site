@@ -99,6 +99,13 @@ const friendlyCampusPanelHeadMeta = document.getElementById("friendlyCampusPanel
 const friendlyCampusPanelToggle = document.getElementById("friendlyCampusPanelToggle");
 const friendlyMapEl = document.getElementById("friendlyMap");
 const friendlyBasemap = document.getElementById("friendlyBasemap");
+const friendlyOverviewPanel = document.getElementById("friendlyOverviewPanel");
+const friendlyOverviewCampusBadge = document.getElementById("friendlyOverviewCampusBadge");
+const friendlyOverviewKpis = document.getElementById("friendlyOverviewKpis");
+const friendlyOverviewTypes = document.getElementById("friendlyOverviewTypes");
+const friendlyCampusDistPanel = document.getElementById("friendlyCampusDistPanel");
+const friendlyCampusDistTypeBadge = document.getElementById("friendlyCampusDistTypeBadge");
+const friendlyCampusDistTable = document.getElementById("friendlyCampusDistTable");
 const friendlyPickPanel = document.getElementById("friendlyPickPanel");
 const friendlyPickSelected = document.getElementById("friendlyPickSelected");
 const friendlyPickLast = document.getElementById("friendlyPickLast");
@@ -627,6 +634,11 @@ function syncGrainBodyClass() {
   document.body.classList.toggle("ga-has-category-chips", usesCategoryChips() || isFriendlySpacesChart());
   document.body.classList.toggle("ga-ecoco-chart", isEcocoChart());
   document.body.classList.toggle("ga-friendly-spaces-chart", isFriendlySpacesChart());
+  if (!isFriendlySpacesChart()) {
+    document.body.classList.remove("ga-friendly-decision-layout");
+    if (friendlyOverviewPanel) friendlyOverviewPanel.hidden = true;
+    if (friendlyCampusDistPanel) friendlyCampusDistPanel.hidden = true;
+  }
 }
 
 function setOverviewModeButtons(kind) {
@@ -3115,6 +3127,223 @@ function friendlyCampusZoneById(campusId) {
   return friendlyCampusZoneEntries().find((zone) => zone.id === campusId) || null;
 }
 
+function isFriendlyDecisionLayoutEnabled() {
+  if (!isFriendlySpacesChart() || !isPortalChart()) return false;
+  try {
+    const root = window.parent && window.parent.document && window.parent.document.documentElement;
+    return Boolean(root && root.classList && root.classList.contains("is-layout-content"));
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncFriendlyDecisionLayoutClass() {
+  const enabled = isFriendlyDecisionLayoutEnabled();
+  document.body.classList.toggle("ga-friendly-decision-layout", enabled);
+  if (friendlyOverviewPanel) friendlyOverviewPanel.hidden = !enabled;
+  if (friendlyCampusDistPanel) friendlyCampusDistPanel.hidden = !enabled;
+  syncFriendlyMapCreditPlacement(enabled);
+  return enabled;
+}
+
+function syncFriendlyMapCreditPlacement(decisionEnabled) {
+  if (!friendlyMapCredit || !friendlyMapEl || !friendlyMapShell) return;
+  if (decisionEnabled) {
+    if (friendlyMapCredit.parentElement !== friendlyMapEl) {
+      friendlyMapEl.appendChild(friendlyMapCredit);
+    }
+    return;
+  }
+  // Standalone / non-content embed: keep credit as shell sibling (original position).
+  if (friendlyMapCredit.parentElement !== friendlyMapShell) {
+    const before = friendlyPickPanel && friendlyPickPanel.parentElement === friendlyMapShell
+      ? friendlyPickPanel
+      : null;
+    friendlyMapShell.insertBefore(friendlyMapCredit, before);
+  }
+}
+
+function friendlyCampusShortLabel(campusId) {
+  if (!campusId) return "全部";
+  const zone = friendlyCampusZoneById(campusId);
+  if (zone && zone.id) return String(zone.id);
+  const raw = String(campusId || "").trim();
+  return raw.replace(/校區$/u, "") || "全部";
+}
+
+function friendlyCampusListIds() {
+  if (Array.isArray(GA_DATA.campuses) && GA_DATA.campuses.length) {
+    return GA_DATA.campuses.map((id) => String(id || "").trim()).filter(Boolean);
+  }
+  return friendlyCampusZoneEntries().map((zone) => String(zone.id || "").trim()).filter(Boolean);
+}
+
+function friendlyItemsForCampus(campusId) {
+  const items = GA_DATA.items || [];
+  if (!campusId) return items.slice();
+  return items.filter((item) => item.campus === campusId);
+}
+
+function renderFriendlyDecisionPanels() {
+  const enabled = syncFriendlyDecisionLayoutClass();
+  if (!enabled) return;
+  renderFriendlyOverviewPanel();
+  renderFriendlyCampusDistPanel();
+}
+
+function renderFriendlyOverviewPanel() {
+  if (!friendlyOverviewPanel || !friendlyOverviewKpis || !friendlyOverviewTypes) return;
+  const campusItems = friendlyItemsForCampus(friendlySelectedCampus);
+  const activeTotal = campusItems.filter((item) => item.status === "active").length;
+  const plannedTotal = campusItems.filter((item) => item.status === "planned").length;
+  const typeEntries = friendlyCategoryEntries().filter((entry) => (entry.id || entry) !== "all");
+  const typeCounts = typeEntries.map((entry) => {
+    const id = entry.id || entry;
+    return {
+      id,
+      label: entry.label || id,
+      style: friendlyStyleForCategory(id),
+      active: campusItems.filter((item) => item.category === id && item.status === "active").length,
+    };
+  });
+  const barMax = Math.max(0, ...typeCounts.map((row) => row.active));
+  const focusType = selectedCategory && selectedCategory !== "all" ? selectedCategory : null;
+
+  if (friendlyOverviewCampusBadge) {
+    friendlyOverviewCampusBadge.textContent = friendlyCampusShortLabel(friendlySelectedCampus);
+  }
+
+  friendlyOverviewKpis.innerHTML = "";
+  const activeKpi = document.createElement("div");
+  activeKpi.className = "ga-friendly-overview-kpi is-primary is-hero";
+
+  /* Row 1: 已啟用 (left) + optional 規劃中 meta (right, top-aligned). */
+  const kpiHead = document.createElement("div");
+  kpiHead.className = "ga-friendly-overview-kpi-head";
+  const activeLabel = document.createElement("span");
+  activeLabel.className = "ga-friendly-overview-kpi-label";
+  activeLabel.textContent = "已啟用";
+  kpiHead.appendChild(activeLabel);
+
+  /* Planned meta: top-right, omit entirely when count is 0. */
+  if (plannedTotal > 0) {
+    const plannedMeta = document.createElement("div");
+    plannedMeta.className = "ga-friendly-overview-planned-meta";
+    const plannedSwatch = document.createElement("span");
+    plannedSwatch.className = "ga-friendly-legend-swatch is-planned";
+    applyFriendlySymbol(plannedSwatch, { color: "#64748b", planned: true });
+    const plannedText = document.createElement("span");
+    plannedText.className = "ga-friendly-overview-planned-meta-text";
+    plannedText.textContent = `規劃中 ${plannedTotal} 處`;
+    plannedMeta.appendChild(plannedSwatch);
+    plannedMeta.appendChild(plannedText);
+    kpiHead.appendChild(plannedMeta);
+  }
+  activeKpi.appendChild(kpiHead);
+
+  /* Row 2: primary active count only. */
+  const activeVal = document.createElement("div");
+  activeVal.className = "ga-friendly-overview-kpi-value";
+  activeVal.innerHTML = `${activeTotal}<span class="ga-friendly-overview-kpi-unit">處</span>`;
+  activeKpi.appendChild(activeVal);
+
+  friendlyOverviewKpis.appendChild(activeKpi);
+
+  friendlyOverviewTypes.innerHTML = "";
+  typeCounts.forEach((row) => {
+    const el = document.createElement("div");
+    el.className = "ga-friendly-overview-type";
+    el.setAttribute("role", "listitem");
+    if (focusType) {
+      if (row.id === focusType) el.classList.add("is-focus");
+      else el.classList.add("is-muted");
+    }
+    const swatch = document.createElement("span");
+    swatch.className = "ga-friendly-legend-swatch";
+    applyFriendlySymbol(swatch, { color: row.style.color, icon: row.style.icon });
+    const name = document.createElement("span");
+    name.className = "ga-friendly-overview-type-name";
+    name.textContent = row.label;
+    const count = document.createElement("span");
+    count.className = "ga-friendly-overview-type-count";
+    count.textContent = `${row.active} 處`;
+    const bar = document.createElement("div");
+    bar.className = "ga-friendly-overview-type-bar";
+    bar.style.color = row.style.color || friendlyThemeAccent();
+    const fill = document.createElement("span");
+    const pct = barMax > 0 ? (row.active / barMax) * 100 : 0;
+    fill.style.width = `${pct}%`;
+    bar.appendChild(fill);
+    el.appendChild(swatch);
+    el.appendChild(name);
+    el.appendChild(count);
+    el.appendChild(bar);
+    friendlyOverviewTypes.appendChild(el);
+  });
+}
+
+function renderFriendlyCampusDistPanel() {
+  if (!friendlyCampusDistPanel || !friendlyCampusDistTable) return;
+  const focusType = selectedCategory && selectedCategory !== "all" ? selectedCategory : null;
+  const typeStyle = focusType ? friendlyStyleForCategory(focusType) : null;
+
+  if (friendlyCampusDistTypeBadge) {
+    friendlyCampusDistTypeBadge.innerHTML = "";
+    if (!focusType) {
+      friendlyCampusDistTypeBadge.textContent = "全部";
+      friendlyCampusDistTypeBadge.title = "全部";
+      friendlyCampusDistTypeBadge.removeAttribute("aria-label");
+      friendlyCampusDistTypeBadge.classList.remove("is-icon");
+    } else {
+      const swatch = document.createElement("span");
+      swatch.className = "ga-friendly-legend-swatch";
+      applyFriendlySymbol(swatch, { color: typeStyle.color, icon: typeStyle.icon });
+      friendlyCampusDistTypeBadge.appendChild(swatch);
+      const label = typeStyle.label || focusType;
+      friendlyCampusDistTypeBadge.title = label;
+      friendlyCampusDistTypeBadge.setAttribute("aria-label", label);
+      friendlyCampusDistTypeBadge.classList.add("is-icon");
+    }
+  }
+
+  const campuses = friendlyCampusListIds();
+  const items = GA_DATA.items || [];
+  friendlyCampusDistTable.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "ga-friendly-campus-dist-head";
+  head.setAttribute("role", "row");
+  head.innerHTML = `<span role="columnheader">校區</span><span role="columnheader">已啟用（處）</span>`;
+  friendlyCampusDistTable.appendChild(head);
+
+  campuses.forEach((campusId) => {
+    const zone = friendlyCampusZoneById(campusId);
+    const label = (zone && zone.label) || `${campusId}校區`;
+    const active = items.filter((item) => {
+      if (item.campus !== campusId || item.status !== "active") return false;
+      if (!focusType) return true;
+      return item.category === focusType;
+    }).length;
+    const row = document.createElement("div");
+    row.className = "ga-friendly-campus-dist-row";
+    row.setAttribute("role", "row");
+    if (friendlySelectedCampus) {
+      if (campusId === friendlySelectedCampus) row.classList.add("is-focus");
+      else row.classList.add("is-muted");
+    }
+    const name = document.createElement("span");
+    name.className = "ga-friendly-campus-dist-name";
+    name.setAttribute("role", "cell");
+    name.textContent = label;
+    const count = document.createElement("span");
+    count.className = "ga-friendly-campus-dist-count";
+    count.setAttribute("role", "cell");
+    count.textContent = String(active);
+    row.appendChild(name);
+    row.appendChild(count);
+    friendlyCampusDistTable.appendChild(row);
+  });
+}
+
 function syncFriendlyCampusSelect() {
   if (!friendlyCampusSelect) return;
   const next = friendlySelectedCampus || "";
@@ -3382,6 +3611,25 @@ function updateFriendlySummary() {
 
 function renderFriendlyCampusPanel() {
   if (!friendlyCampusPanel || !friendlyCampusPanelBody || !friendlyCampusPanelTitle) return;
+  // Decision layout: summary/expand overlay is fully superseded by side panels — hide safely.
+  if (document.body.classList.contains("ga-friendly-decision-layout")) {
+    friendlyCampusPanel.hidden = true;
+    friendlyCampusPanel.setAttribute("aria-hidden", "true");
+    friendlyCampusPanel.classList.remove("is-pinned");
+    friendlyCampusPanel.classList.add("is-collapsed");
+    friendlyCampusPanel.style.pointerEvents = "none";
+    if (friendlyCampusPanelBody) friendlyCampusPanelBody.innerHTML = "";
+    if (friendlyCampusPanelMeta) friendlyCampusPanelMeta.textContent = "";
+    if (friendlyCampusPanelHeadMeta) friendlyCampusPanelHeadMeta.textContent = "";
+    if (friendlyCampusPanelToggle) {
+      friendlyCampusPanelToggle.setAttribute("aria-expanded", "false");
+      friendlyCampusPanelToggle.tabIndex = -1;
+    }
+    return;
+  }
+  friendlyCampusPanel.style.pointerEvents = "";
+  friendlyCampusPanel.removeAttribute("aria-hidden");
+  if (friendlyCampusPanelToggle) friendlyCampusPanelToggle.removeAttribute("tabIndex");
   const isCollapsed = friendlyCampusPanelCollapsed || friendlyCampusPanelDismissed;
   const zone = friendlySelectedCampus ? friendlyCampusZoneById(friendlySelectedCampus) : null;
   const campusLabel = friendlySelectedCampus
@@ -3471,6 +3719,16 @@ function renderFriendlyCampusPanel() {
 
 function renderFriendlyMapLegend() {
   if (!friendlyMapLegend) return;
+  if (document.body.classList.contains("ga-friendly-decision-layout")) {
+    friendlyMapLegend.innerHTML = "";
+    friendlyMapLegend.hidden = true;
+    friendlyMapLegend.setAttribute("aria-hidden", "true");
+    friendlyMapLegend.style.pointerEvents = "none";
+    return;
+  }
+  friendlyMapLegend.hidden = false;
+  friendlyMapLegend.removeAttribute("aria-hidden");
+  friendlyMapLegend.style.pointerEvents = "";
   const allEntries = friendlyCategoryEntries().filter((entry) => (entry.id || entry) !== "all");
   const entries = selectedCategory === "all"
     ? allEntries
@@ -3630,6 +3888,7 @@ function renderFriendlySpacesMap() {
   if (friendlyMapCredit) {
     friendlyMapCredit.textContent = GA_DATA.basemapCredit || "國立成功大學校園平面圖";
   }
+  renderFriendlyDecisionPanels();
   renderFriendlyMapLegend();
   renderFriendlyCampusPanel();
   syncFriendlyBasemapSrc();
@@ -5594,6 +5853,9 @@ fetch(`./data.json?t=${Date.now()}`)
     document.body.classList.toggle("ga-ecoco-chart", isEcocoChart());
     document.body.classList.toggle("ga-friendly-spaces-chart", isFriendlySpacesChart());
     document.body.classList.toggle("ga-has-category-chips", usesCategoryChips() || isFriendlySpacesChart());
+    if (!isFriendlySpacesChart()) {
+      document.body.classList.remove("ga-friendly-decision-layout");
+    }
     if (isStreetlightChart()) {
       overviewMode = "location";
       overviewModeTouched = false;
