@@ -75,6 +75,7 @@ export async function mountDashboard(host, options = {}) {
       child?.dispose();
       const chartUrl = new URL(url);
       if (!standalone) chartUrl.search = "?portal=1";
+      if (!standalone && embedded) chartUrl.searchParams.set("od", "1");
       child = createSurface(chartHost, { html: chartHtml(templates.chart, byId[id], assetUrl), css: templates.chartCss.replaceAll("./inclusive-restroom.png", assetUrl("./assets/inclusive-restroom.png")),
         url: chartUrl, parent: standalone ? null : outer.window });
       chartHost.sustainabilitySurface = child;

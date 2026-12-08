@@ -144,6 +144,110 @@ function isPortalChart() {
   return new URLSearchParams(window.location.search).get("portal") === "1";
 }
 
+// One-stop overview embed only (standalone, preview and public pages keep prior layout).
+function isOverviewChartScale() {
+  return isPortalChart() && new URLSearchParams(window.location.search).get("od") === "1"
+    && Boolean(GA_DATA) && !isFriendlySpacesChart();
+}
+
+// Category donut: the overview area height is fixed by the card, so the
+// one-stop embed reclaims the reserved top band instead of growing the card.
+function aggregatePieGeometry() {
+  if (isOverviewChartScale() && !isCompactViewport()) {
+    return { domain: { x: [0.03, 0.97], y: [0.01, 0.99] }, textSize: 12.5, centerSize: 16.5, centerY: 0.5, margin: { l: 16, r: 16, t: 14, b: 10 } };
+  }
+  return { domain: { x: [0.05, 0.95], y: [0.03, 0.84] }, textSize: 11, centerSize: 14, centerY: 0.435, margin: { l: 28, r: 28, t: 38, b: 18 } };
+}
+
+// Header rows (px from the chart top): title ~1-26, subtitle centred at
+// plotTop - subtitleShift, mean pill on that same row when it fits.
+const OD_CHART_SCALE_TREND = {
+  titleSize: 22, subtitleSize: 15.5, titlePadTop: 7, xTickSize: 14.5, yTickSize: 14, axisTitleSize: 14, focusSize: 14.5,
+  lineScale: 1.12, markerScale: 1.15,
+  plotTop: 92, subtitleShift: 50, plotTopStacked: 122, subtitleShiftStacked: 80,
+};
+const OD_TREND_SUBTITLE = "od-trend-subtitle";
+
+function withOverviewScaleTrendLayout(layout) {
+  const t = OD_CHART_SCALE_TREND;
+  const next = Object.assign({}, layout || {});
+  if (next.title && typeof next.title === "object" && next.title.font) {
+    next.title = Object.assign({}, next.title, { font: Object.assign({}, next.title.font, { size: t.titleSize }) });
+  }
+  const subtitle = next.title && typeof next.title === "object" && typeof next.title.text === "string"
+    ? next.title.text.match(/<br><sup>([\s\S]*)<\/sup>$/)
+    : null;
+  if (subtitle) {
+    // Subtitle leaves the title block so the mean pill can share its row.
+    next.title = Object.assign({}, next.title, {
+      text: next.title.text.slice(0, subtitle.index),
+      yref: "container",
+      y: 1,
+      yanchor: "top",
+      pad: Object.assign({}, next.title.pad || {}, { t: t.titlePadTop }),
+    });
+    next.margin = Object.assign({}, next.margin || {}, { t: t.plotTop });
+    next.annotations = [...(next.annotations || []), {
+      name: OD_TREND_SUBTITLE,
+      text: subtitle[1],
+      xref: "paper",
+      yref: "paper",
+      x: 0,
+      y: 1,
+      xanchor: "left",
+      yanchor: "middle",
+      xshift: -(Number(next.margin.l) || 0),
+      yshift: t.subtitleShift,
+      align: "left",
+      showarrow: false,
+      font: { size: t.subtitleSize, color: (next.title.font && next.title.font.color) || "#101827" },
+    }];
+  }
+  if (next.xaxis && next.xaxis.visible !== false) {
+    next.xaxis = Object.assign({}, next.xaxis, { tickfont: Object.assign({}, next.xaxis.tickfont || {}, { size: t.xTickSize }) });
+  }
+  ["yaxis", "yaxis2"].forEach((key) => {
+    const axis = next[key];
+    if (!axis || axis.visible === false) return;
+    next[key] = Object.assign({}, axis, {
+      tickfont: Object.assign({}, axis.tickfont || {}, { size: t.yTickSize }),
+      titlefont: Object.assign({}, axis.titlefont || {}, { size: t.axisTitleSize }),
+    });
+  });
+  if (Array.isArray(next.annotations)) {
+    next.annotations = next.annotations.map((note) => (note && note.showarrow
+      ? Object.assign({}, note, { font: Object.assign({}, note.font || {}, { size: t.focusSize }) })
+      : note));
+  }
+  if (Array.isArray(next.shapes)) {
+    next.shapes = next.shapes.map((shape) => (shape && shape.line
+      ? Object.assign({}, shape, { line: Object.assign({}, shape.line, { width: (Number(shape.line.width) || 2) * 1.15 }) })
+      : shape));
+  }
+  return next;
+}
+
+function withOverviewScaleTrendTraces(data) {
+  const t = OD_CHART_SCALE_TREND;
+  if (!Array.isArray(data)) return data;
+  const scale = (value, factor) => (Array.isArray(value)
+    ? value.map((v) => (Number.isFinite(Number(v)) ? Number(v) * factor : v))
+    : (Number.isFinite(Number(value)) ? Number(value) * factor : value));
+  return data.map((trace) => {
+    if (!trace || trace.type !== "scatter") return trace;
+    const next = Object.assign({}, trace);
+    if (trace.line && trace.line.width != null) next.line = Object.assign({}, trace.line, { width: scale(trace.line.width, t.lineScale) });
+    if (trace.marker) {
+      next.marker = Object.assign({}, trace.marker);
+      if (trace.marker.size != null) next.marker.size = scale(trace.marker.size, t.markerScale);
+      if (trace.marker.line && trace.marker.line.width != null) {
+        next.marker.line = Object.assign({}, trace.marker.line, { width: scale(trace.marker.line.width, t.lineScale) });
+      }
+    }
+    return next;
+  });
+}
+
 let portalLayoutCompactOverride = null;
 
 function applyPortalLayoutCompact(compact) {
@@ -185,6 +289,8 @@ window.addEventListener("message", (event) => {
 let plotResizeTimer = null;
 const lastPlotSizes = { trend: { w: 0, h: 0 }, overview: { w: 0, h: 0 } };
 let lastTrendMeanLegend = { y: null, unit: "", yref: "y" };
+// Cleared by every overviewChart react so width refits only touch the location bars.
+let locationOverviewFitInputs = null;
 
 function schedulePlotResize() {
   if (plotResizeTimer !== null) window.clearTimeout(plotResizeTimer);
@@ -204,6 +310,11 @@ function schedulePlotResize() {
         if (Math.abs(width - prev.w) < 2 && Math.abs(height - prev.h) < 2) return;
         lastPlotSizes[key] = { w: width, h: height };
         Plotly.Plots.resize(node);
+        if (key === "overview" && locationOverviewFitInputs && Math.abs(width - prev.w) >= 2
+            && isOverviewChartScale() && !isCompactViewport()) {
+          const fit = locationOverviewAxisFit(locationOverviewFitInputs.sorted, locationOverviewFitInputs.barOpts);
+          Plotly.relayout(node, { "xaxis.range": fit.range, "xaxis.nticks": fit.nticks }).catch(() => {});
+        }
       });
     } catch (_error) {
       /* plot may not be ready */
@@ -267,8 +378,14 @@ function plotlyConfig(extra) {
   Plotly.react = function patchedReact(gd, data, layout, config) {
     const id = typeof gd === "string" ? gd : (gd && gd.id);
     let nextLayout = withPlotInteractionLock(layout, id);
+    let nextData = data;
+    if (id === "overviewChart") locationOverviewFitInputs = null;
     if (id === "trendChart") nextLayout = withCompactTrendTitle(nextLayout);
-    const result = originalReact(gd, data, nextLayout, plotlyConfig(config));
+    if (id === "trendChart" && isOverviewChartScale() && !isCompactViewport()) {
+      nextLayout = withOverviewScaleTrendLayout(nextLayout);
+      nextData = withOverviewScaleTrendTraces(data);
+    }
+    const result = originalReact(gd, nextData, nextLayout, plotlyConfig(config));
     schedulePortalLayoutNotify();
     return result;
   };
@@ -285,6 +402,17 @@ function overviewHBarOptions(maxValue, displayValues) {
       barWidth: 0.46,
       tickfontSize: 11,
       yPad: 0.55,
+    };
+  }
+  if (isOverviewChartScale()) {
+    return {
+      margin: { l: 72, r: 116, t: 8, b: 8 },
+      textposition: "outside",
+      textfont: { color: "#253047", size: 14.5 },
+      range: [0, peak * 1.22],
+      barWidth: 0.7,
+      tickfontSize: 14.5,
+      yPad: 0.66,
     };
   }
   return {
@@ -331,8 +459,10 @@ function trendPlotMargins(kind = "year") {
   // meanBand: desktop keeps tuned band; compact gets more room for a higher left pill.
   const meanBand = isCompactViewport() ? 74 : 50;
   if (!isCompactViewport()) {
-    if (kind === "empty") return { l: 64, r: dual ? 64 : 28, t: 78 + meanBand, b: 62 };
-    if (kind === "month") return { l: 64, r: 72, t: 78 + meanBand, b: 62 };
+    const odTitlePad = isOverviewChartScale() ? 8 : 0;
+    if (kind === "empty") return { l: 64, r: dual ? 64 : 28, t: 78 + meanBand + odTitlePad, b: 62 };
+    if (kind === "month") return { l: 64, r: 72, t: 78 + meanBand + odTitlePad, b: 62 };
+    if (isOverviewChartScale()) return { l: 64, r: dual ? 68 : 28, t: 148, b: 62 };
     return { l: 64, r: dual ? 68 : 28, t: 128 + meanBand, b: 78 };
   }
   // Compact top margin sized to title length (see compactTrendTitleTop).
@@ -492,7 +622,35 @@ function syncTrendMeanLegend({ y, unit, yref = "y" }) {
     const rightNudge = Math.min(36, Math.max(0, sizeR - 2));
     const anchorRight = Math.min(plotRight + rightNudge, cardWidth - 2);
     btn.style.left = `${anchorRight}px`;
+    placeOverviewMeanPill({ chartEl, row, btn, anchorRight, size: _size, layout: _layout });
   }
+}
+
+// One-stop embed: pill shares the subtitle row; when they would collide,
+// widen the header band once and park the pill under the subtitle instead.
+function placeOverviewMeanPill({ chartEl, row, btn, anchorRight, size, layout }) {
+  if (!isOverviewChartScale()) return;
+  const notes = layout.annotations || [];
+  const index = notes.findIndex((note) => note && note.name === OD_TREND_SUBTITLE);
+  if (index < 0) return;
+  const t = OD_CHART_SCALE_TREND;
+  const note = notes[index];
+  const stacked = Number(note.yshift) === t.subtitleShiftStacked;
+  const subNode = chartEl.querySelector(`.annotation[data-index="${index}"]`);
+  const chartBox = chartEl.getBoundingClientRect();
+  const subRight = subNode ? chartEl.offsetLeft + subNode.getBoundingClientRect().right - chartBox.left : 0;
+  const pillH = btn.offsetHeight || 24;
+  const fits = subRight + 24 <= anchorRight - (btn.offsetWidth || 0);
+  if (fits === stacked) {
+    Plotly.relayout(chartEl, {
+      "margin.t": fits ? t.plotTop : t.plotTopStacked,
+      [`annotations[${index}].yshift`]: fits ? t.subtitleShift : t.subtitleShiftStacked,
+    }).then(() => syncTrendMeanLegend(lastTrendMeanLegend));
+    return;
+  }
+  const centerY = chartEl.offsetTop + size.t - Number(note.yshift);
+  const topPx = fits ? centerY - pillH / 2 : centerY + t.subtitleSize * 0.65 + 6;
+  row.style.top = `${Math.round(topPx)}px`;
 }
 
 function afterTrendMeanLegend({ y, unit, yref = "y" }) {
@@ -4796,6 +4954,25 @@ function renderTrend() {
   });
 }
 
+// Narrow overview cards: the longest outside value label must end inside the
+// right margin, and x ticks need ~70px each to stay legible.
+function locationOverviewAxisFit(sorted, barOpts) {
+  const el = document.getElementById("overviewChart");
+  const width = (el && el.clientWidth) || 0;
+  if (!width) return { range: barOpts.range, nticks: 0 };
+  const peak = barOpts.range[1] / 1.22;
+  const textW = (text, size) => [...String(text)].reduce((sum, ch) => sum + (/[\u2E80-\uFFEF]/.test(ch) ? size : size * 0.6), 0);
+  const left = Math.max(86, ...sorted.map((row) => textW(row.label, barOpts.tickfontSize) + 12));
+  const right = 86;
+  const plotW = Math.max(width - left - right, 80);
+  const labelW = Math.max(...sorted.map((row) => (hasLocationData(row)
+    ? textW(`${fmt.format(row.value)} ${activeUnit()}`, barOpts.textfont.size)
+    : 0))) + 8;
+  const usable = Math.max(plotW + right - labelW, plotW * 0.45);
+  const factor = Math.max(1.22, plotW / Math.min(usable, plotW));
+  return { range: [0, peak * factor], nticks: Math.max(3, Math.floor(plotW / 70)) };
+}
+
 function renderLocationOverview(comparison) {
   const rows = locationRowsForSelectedYear().map((row) => ({
     label: row.location,
@@ -4846,6 +5023,8 @@ function renderLocationOverview(comparison) {
   const actualValues = sorted.map((row) => hasLocationData(row) ? row.value : 0);
   const displayValues = visibleBarValues(actualValues);
   const barOpts = overviewHBarOptions(maxValue, displayValues);
+  const odAxis = isOverviewChartScale() && !isCompactViewport();
+  const odFit = odAxis ? locationOverviewAxisFit(sorted, barOpts) : null;
   if (overviewTitle) overviewTitle.textContent = usesLocationRanking()
     ? `${axisName}排名`
     : `${axisName}總覽｜${selectedYear} 年${usesMonthCoverage() ? ` ${comparison.shortBasisLabel}` : ""}`;
@@ -4867,22 +5046,30 @@ function renderLocationOverview(comparison) {
         "<br>資料涵蓋：%{customdata[1]}<extra></extra>"
       : "%{customdata[0]}<br>" + activeValueNoun() + "：%{customdata[2]:,.2f} " + activeUnit() + "<extra></extra>",
   }], {
-    margin: { ...barOpts.margin, l: isCompactViewport() ? 64 : 86, r: isCompactViewport() ? 8 : 86 },
+    // Desktop shows x ticks + unit title here (the year view hides the x axis), so reserve their band.
+    margin: {
+      ...barOpts.margin,
+      l: isCompactViewport() ? 64 : 86,
+      r: isCompactViewport() ? 8 : 86,
+      ...(odAxis ? { b: Math.max(barOpts.margin.b, 54) } : {}),
+    },
     autosize: true,
     paper_bgcolor: "rgba(0,0,0,0)",
     plot_bgcolor: "#ffffff",
     xaxis: {
-      title: isCompactViewport() ? "" : activeUnit(),
+      title: isCompactViewport() ? "" : (odAxis ? { text: activeUnit(), standoff: 6, font: { size: barOpts.tickfontSize - 1 } } : activeUnit()),
       showticklabels: !isCompactViewport(),
+      ...(odAxis ? { tickfont: { size: barOpts.tickfontSize - 1 }, nticks: odFit.nticks } : {}),
       gridcolor: "#edf2f7",
       zeroline: false,
-      range: barOpts.range,
+      range: odFit ? odFit.range : barOpts.range,
     },
     yaxis: {
       title: "",
       tickmode: "array",
       tickvals: yPositions,
       ticktext: sorted.map((row) => row.label),
+      ...(odAxis ? { tickfont: { size: barOpts.tickfontSize, color: "#334155" } } : {}),
       range: [Math.max(...yPositions) + barOpts.yPad, -0.56],
       automargin: true,
       showgrid: false,
@@ -4890,6 +5077,7 @@ function renderLocationOverview(comparison) {
     },
     showlegend: false,
   }, { displayModeBar: false, responsive: true }).then(schedulePlotResize);
+  locationOverviewFitInputs = odFit ? { sorted, barOpts } : null;
 }
 
 function renderMonthOverview() {
@@ -4916,6 +5104,7 @@ function renderMonthOverview() {
       .sort((a, b) => b.value - a.value);
     const total = rows.reduce((sum, row) => sum + row.value, 0);
     if (overviewTitle) overviewTitle.textContent = `${aggregatePieTitleLabel()}｜${selectedYear}年${month}月`;
+    const pieGeo = aggregatePieGeometry();
     Plotly.react("overviewChart", [{
       type: "pie",
       labels: rows.map((row) => row.category),
@@ -4923,15 +5112,15 @@ function renderMonthOverview() {
       hole: 0.42,
       sort: false,
       automargin: true,
-      domain: { x: [0.05, 0.95], y: [0.03, 0.84] },
+      domain: pieGeo.domain,
       marker: { colors: rows.map((row) => categoryColor(row.category)), line: { color: "#ffffff", width: 2 } },
       textinfo: "label+percent",
       textposition: "outside",
-      textfont: { size: 11 },
+      textfont: { size: pieGeo.textSize },
       hovertemplate: "%{label}<br>" + activeValueNoun() + "：%{value:,.2f} " + activeUnit() + "<br>佔比：%{percent}<extra></extra>",
     }], {
-      annotations: [{ text: `${fmt.format(total)}<br>${activeUnit()}`, x: 0.5, y: 0.435, showarrow: false, font: { size: 14, color: "#101827" } }],
-      margin: { l: 28, r: 28, t: 38, b: 18 },
+      annotations: [{ text: `${fmt.format(total)}<br>${activeUnit()}`, x: 0.5, y: pieGeo.centerY, showarrow: false, font: { size: pieGeo.centerSize, color: "#101827" } }],
+      margin: pieGeo.margin,
       paper_bgcolor: "rgba(0,0,0,0)",
       plot_bgcolor: "#ffffff",
     showlegend: false,
@@ -5056,6 +5245,7 @@ function renderOverview() {
         ? `${aggregatePieTitleLabel()}｜${comparison.shortBasisLabel}`
         : aggregatePieTitleLabel();
     }
+    const pieGeo = aggregatePieGeometry();
     Plotly.react("overviewChart", [{
       type: "pie",
       labels: rows.map((row) => row.category),
@@ -5063,21 +5253,21 @@ function renderOverview() {
       hole: 0.42,
       sort: false,
       automargin: true,
-      domain: { x: [0.05, 0.95], y: [0.03, 0.84] },
+      domain: pieGeo.domain,
       marker: { colors: rows.map((row) => categoryColor(row.category)), line: { color: "#ffffff", width: 2 } },
       textinfo: "label+percent",
       textposition: "outside",
-      textfont: { size: 11 },
+      textfont: { size: pieGeo.textSize },
       hovertemplate: "%{label}<br>" + activeValueNoun() + "：%{value:,.2f} " + activeUnit() + "<br>佔比：%{percent}<extra></extra>",
     }], {
       annotations: [{
         text: `${fmt.format(total)}<br>${activeUnit()}`,
         x: 0.5,
-        y: 0.435,
+        y: pieGeo.centerY,
         showarrow: false,
-        font: { size: 14, color: "#101827" },
+        font: { size: pieGeo.centerSize, color: "#101827" },
       }],
-      margin: { l: 28, r: 28, t: 38, b: 18 },
+      margin: pieGeo.margin,
       paper_bgcolor: "rgba(0,0,0,0)",
       plot_bgcolor: "#ffffff",
       showlegend: false,
@@ -5849,6 +6039,7 @@ fetch(`./data.json?t=${Date.now()}`)
   })
   .then((data) => {
     GA_DATA = data;
+    document.body.classList.toggle("ga-od-chart-scale", isOverviewChartScale());
     document.body.classList.toggle("ga-replacement-chart", isReplacementChart());
     document.body.classList.toggle("ga-ecoco-chart", isEcocoChart());
     document.body.classList.toggle("ga-friendly-spaces-chart", isFriendlySpacesChart());
